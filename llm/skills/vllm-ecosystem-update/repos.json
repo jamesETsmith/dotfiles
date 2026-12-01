@@ -1,0 +1,19 @@
+{
+  "repositories": [
+    {
+      "name": "vLLM",
+      "repo": "vllm-project/vllm",
+      "url": "https://github.com/vllm-project/vllm"
+    },
+    {
+      "name": "AITER",
+      "repo": "ROCm/aiter",
+      "url": "https://github.com/ROCm/aiter"
+    },
+    {
+      "name": "ATOM",
+      "repo": "ROCm/ATOM",
+      "url": "https://github.com/ROCm/ATOM"
+    }
+  ]
+}
