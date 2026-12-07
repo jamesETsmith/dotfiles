@@ -69,6 +69,44 @@ Record the activity that occurred in the window: **opened**, **new commits**, **
 benchmark update**, **merged**, **closed**, or **reopened**. Exclude PRs that only received bot
 noise, formatting, merge-base churn, or an unrelated comment during the window.
 
+## Parallel analysis with subagents
+
+Use subagents so the three repositories are analyzed concurrently and long PR lists do not become
+one slow serial pass.
+
+1. **Split the candidates into chunks.** At least one task per repository; when a repository has a
+   long list, split it into chunks of about 8 PRs so each task finishes quickly and can be retried
+   independently.
+
+   ```bash
+   SKILL=~/.agents/skills/vllm-ecosystem-update
+   mkdir -p /tmp/vllm-ecosystem-chunks
+   python3 "$SKILL/scripts/chunk_prs.py" \
+     --input /tmp/vllm-ecosystem-prs.json \
+     --output-dir /tmp/vllm-ecosystem-chunks \
+     --chunk-size 8
+   ```
+
+   Each chunk becomes `<NN>-<repo>.json`, and `index.json` lists every chunk with its PR range.
+
+2. **Launch one subagent per chunk**, with a bounded number of concurrent subagents (three at a
+   time is enough for this report). Give each subagent the chunk file, the skill directory, and an
+   output file under `/tmp/vllm-ecosystem-findings/`. Instruct it to follow
+   `agents/repo-analyst.md` and write findings in the contract defined there. The brief is the
+   single source of truth for the findings format; do not let a subagent invent its own headings.
+
+3. **Wait for all subagents to finish** and collect their findings before drafting the report. Do
+   not start writing the report while a repository task is still running, or you will silently drop
+   its results.
+
+4. **Merge findings.** Deduplicate by PR number, keeping the highest-ranked card when a PR appears
+   in more than one place. Combine Watchlist entries and per-repo notes. Carry the top entries
+   forward into the report sections, apply the format in [Output format](#output-format), and run
+   the validator before saving.
+
+Subagent findings are intermediate evidence, not the report. The orchestrator owns the final
+report, its section placement, and its format validation.
+
 ## Evidence rules
 
 - Link every reported claim to its PR. Add links to benchmarks, source PRs, or downstream PRs when
@@ -91,18 +129,16 @@ guards, AITER or Composable Kernel integration, ROCm CI, AMD benchmark results, 
 configuration, or a generic engine/kernel change explicitly tested or motivated on AMD. Do not
 include a generic PR merely because it could theoretically run on AMD.
 
-Assign exactly one primary category:
+Assign exactly one primary section:
 
-1. **Broad performance and architecture** — affects the engine, scheduler, memory/KV-cache,
-   parallelism, quantization path, attention backend, compilation, communication, or reusable
-   operators across multiple model families.
-2. **Model-specific performance** — optimizes one named model or tightly related family without a
-   demonstrated reusable path.
-3. **New model support on AMD** — a `[Model]`/model enablement PR that adds a model architecture or
-   makes an existing vLLM model runnable on AMD. A model config tweak is not automatically a new
-   model implementation.
-4. **Platform, correctness, and CI** — meaningful ROCm enablement, compatibility, reliability, or
-   test coverage without a primary performance contribution.
+1. **Perf updates** — performance work, whether it is broad (engine, scheduler, memory/KV-cache,
+   parallelism, quantization path, attention backend, compilation, communication, reusable
+   operators) or model-specific (one named model or tightly related family).
+2. **Model Updates** — a `[Model]`/model enablement PR that adds a model architecture or makes an
+   existing vLLM model runnable on AMD. A model config tweak is not automatically a new model
+   implementation.
+3. **vLLM Core Changes and RFCs** — engine, runtime, platform, correctness, or CI changes, and
+   RFCs, without a primary performance contribution.
 
 Set **Scope** to:
 
@@ -113,9 +149,9 @@ Set **Scope** to:
 - `Unclear` when the diff suggests reuse but the PR does not establish consumers. Do not promote a
   change to Broad based only on where the helper is located.
 
-Within each category, group by normalized model family and sort model names alphabetically. Put
-model-independent entries under `Cross-model` first. If one PR affects several named models, list
-it once under `Cross-model` and enumerate them in **Models**.
+Within **Perf updates**, group by normalized model family and sort model names alphabetically. Put
+model-independent entries under `#### Cross-model` first. If one PR affects several named models,
+list it once under `Cross-model` and enumerate them in **Models**.
 
 For `[Model]` PRs, explicitly answer: what architecture was added, whether AMD/ROCm execution is
 implemented or validated, which kernels/backends it uses, and what remains unsupported. Exclude
@@ -123,10 +159,10 @@ model PRs with no established AMD relevance.
 
 ## AITER triage
 
-Report performance work and changes with broad downstream consequences: public API or dispatch
-changes, default backend changes, packaging/build compatibility, operator replacement, reusable
-kernel additions, new datatype/quantization support, and changes affecting vLLM integration.
-Routine fixes and narrow tests go in Notable maintenance only if downstream users must act.
+Performance work goes under **Perf updates**. Public API or dispatch changes, default backend
+changes, packaging/build compatibility, operator replacement, RFCs, and other core changes with
+broad downstream consequences go under **Core aiter changes and RFCs**. Routine fixes and narrow
+tests are omitted unless downstream users must act.
 
 Classify the performance mechanism as one or more of:
 
@@ -144,10 +180,10 @@ architectures, and whether vLLM consumes the affected API. Mark potentially brea
 
 ## ATOM triage and propagation check
 
-ATOM is an inference sandbox and early signal. Report new model implementations and changes with
-plausible broad downstream impact: new reusable operators, execution/runtime designs, attention
-or MoE paths, quantization, parallelism, memory management, and substantial measured performance
-work.
+ATOM is an inference sandbox and early signal. Put substantial measured performance work under
+**Perf updates**, new model implementations under **New model Impl**, and reusable operators,
+execution/runtime designs, attention or MoE paths, quantization, parallelism, memory management,
+and RFCs under **Core ATOM changes and RFC**.
 
 For each reported ATOM item, search current vLLM PRs and code, not just the daily window. Search by
 model architecture/config names, operator names, distinctive symbols, linked issue/PR numbers,
@@ -176,64 +212,133 @@ Rank items within their required model grouping by:
 Use at most 15 detailed items by default. Put additional relevant PRs in a compact Watchlist. Do
 not fill the quota when little happened.
 
+## Validate and save
+
+Write the report from `templates/report-template.md`, keeping its heading skeleton exactly. Then
+validate it before saving or advancing state:
+
+```bash
+SKILL=~/.agents/skills/vllm-ecosystem-update
+python3 "$SKILL/scripts/validate_report.py" \
+  "${VLLM_ECOSYSTEM_UPDATE_DIR:-$HOME/vllm-ecosystem-updates}/$(date +%F).md"
+```
+
+The validator enforces the required repository sections, their subsection headings, their order,
+and that every section has content. Fix any violation before saving. Only change the validator or
+template when the report format intentionally changes; the two must stay in sync. Do not advance
+`last_successful_until` until validation passes and the report is saved.
+
 ## Output format
 
-Keep these sections and their order. Write `None in this window.` for an empty section.
+Use this structure exactly. Keep the section order and heading text; do not add, rename, reorder,
+promote, or demote headings inside the three repository sections. Write `None in this window.`
+under a subsection when nothing qualifies. Auxiliary sections such as TL;DR, Watchlist, and
+Repository status may appear before `## vLLM` or after `## atom`, but never between repository
+sections. The validator in `scripts/validate_report.py` enforces this; run it before saving.
 
 ```markdown
 # vLLM Ecosystem Update: <YYYY-MM-DD>
 
 **Window (UTC):** <start> to <end> | **Repositories:** <ok>/3 checked | **Detailed PRs:** <n>
 
-## TL;DR
+## vLLM
 
-- <3-6 bullets ordered by downstream impact; include status and strongest measured result>
+### Perf updates
 
-## vLLM: Broad performance and architecture
+#### Cross-model
 
-### Cross-model
-
-#### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
 **Activity:** <what changed in this window> | **Scope:** Broad | **Models:** <models or model-independent> | **Hardware:** <GPU(s) or not stated>
 - **Change:** <what changed and why it matters across models>
 - **Performance:** <numbers with conditions, or No benchmark reported>
 - **Mechanism:** <kernel/runtime/system mechanism>
 - **Caveats:** <limits, missing evidence, rollout or compatibility risk>
 
-### <Model family>
-<same card shape; model headings alphabetized>
+#### <Model family>
 
-## vLLM: Model-specific performance
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Scope:** Single model: <name> | **Models:** <name> | **Hardware:** <GPU(s) or not stated>
+- **Change:** <what changed for this model>
+- **Performance:** <numbers with conditions, or No benchmark reported>
+- **Mechanism:** <kernel/runtime/system mechanism>
+- **Caveats:** <limits, missing evidence, rollout or compatibility risk>
 
-### <Model family>
-<same card shape, with Scope: Single model: <name>>
+### Model Updates
 
-## vLLM: New model support on AMD
+#### <Model family>
 
-### <Model family>
-<card stating architecture, AMD validation, backend/kernels, performance, and unsupported pieces>
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **AMD validation:** <implemented/validated/not established> | **Backend/kernels:** <backend and kernels>
+- **Change:** <architecture added or made runnable on AMD, and why it matters>
+- **Performance:** <numbers with conditions, or No benchmark reported>
+- **Unsupported:** <what remains missing or untested>
 
-## vLLM: Platform, correctness, and CI
+### vLLM Core Changes and RFCs
 
-### Cross-model
-<same card shape>
+#### Cross-model
 
-## AITER: High-impact and performance changes
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Scope:** Broad | **Models:** <models or model-independent>
+- **Change:** <engine, runtime, platform, correctness, or RFC change>
+- **Performance:** <numbers with conditions, or No benchmark reported>
+- **Mechanism:** <kernel/runtime/system mechanism>
+- **Caveats:** <limits, compatibility risk, rollout status>
 
-### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
-**Activity:** <activity> | **Impact:** <Broad/Operator-specific> | **Mechanism:** <Tuning/Kernel rewrite: FlyDSL/etc.> | **Downstream:** <vLLM/API/build impact>
+## aiter
+
+### Perf updates
+
+#### Cross-model
+
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Impact:** <Broad/Operator-specific> | **Mechanism:** <Tuning/Kernel rewrite: FlyDSL/etc.> | **Downstream:** <vLLM/API/build impact>
 - **Change:** <implementation and old path>
 - **Performance:** <numbers and conditions, or No benchmark reported>
 - **Coverage:** <shapes, dtypes, GPU architectures, fallback>
 - **Risk:** <compatibility, rollout, missing validation>
 
-## ATOM: Models and upstream signals
+### Core aiter changes and RFCs
 
-### <Model family or Cross-model>
+#### Cross-model
 
-#### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
-**Activity:** <activity> | **Type:** <New model/Performance/Runtime/etc.> | **vLLM status:** <propagation status + link when applicable>
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Impact:** <Broad/Operator-specific> | **Downstream:** <vLLM/API/build impact>
+- **Change:** <API, dispatch, default backend, packaging, build, or RFC change>
+- **Performance:** <numbers and conditions, or No benchmark reported>
+- **Coverage:** <shapes, dtypes, GPU architectures, fallback>
+- **Risk:** <compatibility, rollout, missing validation>
+
+## atom
+
+### Perf updates
+
+#### Cross-model
+
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Type:** Performance | **vLLM status:** <propagation status + link when applicable>
 - **Change:** <what is new in ATOM>
+- **Performance:** <numbers and conditions, or No benchmark reported>
+- **Propagation evidence:** <lineage/equivalence evidence, or searches performed>
+- **Downstream potential:** <what could move to AITER/vLLM and blockers>
+
+### New model Impl
+
+#### <Model family>
+
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Type:** New model implementation | **vLLM status:** <propagation status + link when applicable>
+- **Change:** <architecture added and how ATOM executes it>
+- **Performance:** <numbers and conditions, or No benchmark reported>
+- **Propagation evidence:** <lineage/equivalence evidence, or searches performed>
+- **Downstream potential:** <what could move to AITER/vLLM and blockers>
+
+### Core ATOM changes and RFC
+
+#### Cross-model
+
+##### [#<number> — <title>](<url>) — <Open/Draft/Merged/Closed>
+**Activity:** <what changed in this window> | **Type:** <Runtime/Operator/Parallelism/etc.> | **vLLM status:** <propagation status + link when applicable>
+- **Change:** <runtime, operator, memory, quantization, or RFC change>
 - **Performance:** <numbers and conditions, or No benchmark reported>
 - **Propagation evidence:** <lineage/equivalence evidence, or searches performed>
 - **Downstream potential:** <what could move to AITER/vLLM and blockers>
@@ -253,11 +358,27 @@ Keep these sections and their order. Write `None in this window.` for an empty s
 | ROCm/ATOM | <ok/error> | <n> | <n> | |
 ```
 
+### Format rules
+
+- Every vLLM performance item goes under **Perf updates**, either under `#### Cross-model` for
+  reusable or model-independent work or under a model-family heading. Model-independent entries
+  come first. Model headings are alphabetized.
+- New AMD model enablement goes under **Model Updates**. Platform, correctness, CI, and RFC work
+  without a primary performance contribution goes under **vLLM Core Changes and RFCs**.
+- Every performance number must come from the PR, a linked benchmark artifact, or code review,
+  with units and the comparison baseline. If the PR gives no baseline, say so in Caveats.
+- Label vendor self-benchmarks as such in Caveats.
+- Use plain, specific language. No hype words ("groundbreaking", "game-changing"). No emojis.
+- When several PRs report the same result, give it one card and list the other PRs on the card's
+  **Activity** line. Posts on the same model that report different work get separate cards.
+- The Repository status table lists all three repositories every run, including healthy ones.
+- Run `scripts/validate_report.py` before saving. The report is not final until it passes.
+
 ## Final checks
 
 Before saving, verify:
 
-- every vLLM item has one category, one scope, and the correct alphabetical model grouping;
+- the report passes `python3 "$SKILL/scripts/validate_report.py" <report>`;
 - every performance number has a baseline and workload context, or its missing context is noted;
 - every AITER rewrite names the implementation technology based on the diff;
 - every ATOM item has a propagation status and evidence;
