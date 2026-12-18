@@ -56,3 +56,18 @@ overflow regression under `triton-kernel-writing`, and a hardware-override hunk
 to the generated command under `model-recipes`. Do not repeat unrelated checks
 across the diff. Record the sources and revisions once in the review identity;
 preserve the ledger IDs and report format.
+
+## Check commit sign-offs and signatures
+
+- Require a valid DCO `Signed-off-by:` trailer on every commit in the PR
+  range, including merge commits. A sign-off on the tip or squash message
+  does not cover the other commits. Check the actual trailers and report
+  missing or mismatched sign-offs by commit SHA.
+- Prefer SSH signatures on every commit when an authorized signing key is
+  available. When creating an authorized commit, use `git commit -s -S` if
+  SSH signing is configured and usable; otherwise still use `git commit -s`.
+  Verify signatures with `git verify-commit` and distinguish unsigned,
+  invalid, and locally unverifiable signatures in the review.
+- Treat missing DCO sign-offs as blockers and unavailable SSH signing as a
+  reported gap. Do not add a sign-off for someone else or rewrite inherited
+  history as part of a review.
