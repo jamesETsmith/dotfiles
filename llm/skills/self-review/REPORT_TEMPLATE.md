@@ -12,6 +12,8 @@
 - Merge/rebase state:
 - Original goal:
 - Diff summary:
+- Domain guidance (if applied): source paths/URLs and revisions, or access dates
+  for unversioned sources; note any required source that was unavailable.
 - Generated artifacts:
 
 ## Executive verdict

@@ -99,6 +99,14 @@ Use history or PR context when intent is not evident from code.
 If submodules changed or are dirty, review each nested repository separately or
 mark its contents explicitly out of scope; a gitlink alone is not a code review.
 
+Apply any domain review skill the user requested. For `vllm-project/vllm` or a
+fork of it, also load the sibling [vllm-review skill](../vllm-review/SKILL.md).
+Select its upstream guidance from the manifest and surrounding code, then apply
+it to the matching hunks during the adversarial pass. Record source versions in
+the review identity and record concrete results or evidence gaps in the matching
+ledger entries. Keep a single report and the same hunk IDs; domain guidance
+adds review criteria, not authority to expand the task.
+
 For each file-change ID (`C…`) and hunk ID (`H…`) in `hunk-manifest.md`,
 classify it:
 
